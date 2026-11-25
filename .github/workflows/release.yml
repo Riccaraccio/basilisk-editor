@@ -53,8 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" vscode/basilisk-c-*.vsix --title "$GITHUB_REF_NAME" --generate-notes
-      # Marketplace publishing (decision D3: postponed until there is a
-      # publisher ID). Add the VSCE_PAT / OVSX_PAT secrets to enable.
+      # Marketplace publishing (postponed until there is a publisher ID). Add the VSCE_PAT / OVSX_PAT secrets to enable.
       - name: VS Code Marketplace
         if: github.ref_type == 'tag' && env.VSCE_PAT != ''
         working-directory: vscode

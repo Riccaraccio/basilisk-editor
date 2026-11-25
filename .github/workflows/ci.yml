@@ -11,7 +11,7 @@ jobs:
   # on macOS. Editor and Basilisk tests skip themselves here.
   #
   # Tests needing a real Basilisk (qcc) run locally only: basilisk.fr
-  # refuses connections from GitHub's runners (decision D6 in PLAN.md).
+  # refuses connections from GitHub's runners.
   unit:
     name: unit (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}

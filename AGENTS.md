@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI coding agents (and humans) working in this repository. For the full picture, read `README.md`, `CONTRIBUTING.md` and `PLAN.md` (roadmap, decisions D1–D6, the status of each phase).
+Guidance for AI coding agents (and humans) working in this repository. For the full picture, read `README.md` and `CONTRIBUTING.md` (layout, tests, releases, roadmap).
 
 ## What this is
 
@@ -34,7 +34,7 @@ vscode/build.sh                      # build the .vsix locally (works on Node 18
 ## Workflow
 
 - Work on a branch, push it, and let CI pass (`gh run watch`) before merging to `main`. Don't push to `main`, tag releases, or change repository settings without the maintainer's go-ahead.
-- **If Basilisk is installed, run the full suite before pushing.** GitHub's runners can't reach basilisk.fr (decision D6), so the qcc-dependent tests run only locally: `test_lsp`, the qcc parts of `test_editors`, and `test_corpus`.
+- **If Basilisk is installed, run the full suite before pushing.** GitHub's runners can't reach basilisk.fr, so the qcc-dependent tests run only locally: `test_lsp`, the qcc parts of `test_editors`, and `test_corpus`.
 - Commit messages: a summary line, a blank line, then what changed and why.
 - Don't modify the user's own editor configuration (`~/.config/nvim`, `~/.vimrc`, `~/.nanorc`, VS Code settings) without asking. Tests use an empty temporary `$HOME`.
 

@@ -68,6 +68,20 @@ Re-record everything when qcc's messages change; `git diff tests/fixtures` shows
 2. Push a `vX.Y.Z` tag. The release workflow builds the `.vsix` with the official packager and attaches it to a GitHub release.
 3. Marketplace publishing runs once the `VSCE_PAT`/`OVSX_PAT` secrets exist.
 
+## Roadmap
+
+Still to do before a wider announcement:
+- **Beta** with two or three Basilisk users, covering Linux, macOS, WSL and a cluster login node; the configurations marked "untested" in the README need confirming.
+- **Marketplace publishing** (VS Code Marketplace and Open VSX), once there is a publisher ID. Until then the `.vsix` is a GitHub release download.
+- **Upstream:** after the beta, propose it to Basilisk's maintainers (a link from basilisk.fr, or shipping it next to `basilisk-mode.el`), and announce it on the mailing list.
+
+Features for later:
+- signature help;
+- semantic tokens, for field-aware highlighting such as `u.x` in VS Code;
+- a tree-sitter grammar (local variables, struct members, find-references, a rename that understands `foreach_dimension`); it needs a packaging choice: Python with the tree-sitter package, Node with WebAssembly, or a Rust binary;
+- checking unsaved header edits in context;
+- a Zed extension (Zed can't attach a custom language server through settings alone).
+
 ## How this project is developed
 
 Most of the code is written with the help of Claude, Anthropic's AI assistant, under the direction and review of the maintainer. Contributions written by hand or with other tools are equally welcome. The same rules apply to all of them: tests, review, and a clear description of what changed and why.
