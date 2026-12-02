@@ -528,10 +528,53 @@ def scan(text, path):
             k -= 1
         return ""
 
-    def add(name, kind, sig, ln, start=None, ftype=None):
-        col = orig[ln].find(name) if ln < len(orig) else 0
+    def add(name, kind, sig, ln, start=None, ftype=None, col=None):
+        if col is None:
+            col = orig[ln].find(name) if ln < len(orig) else 0
         syms.append(Symbol(name, kind, sig, doc_for(ln if start is None else start, ln),
                            path, ln, max(col, 0), ftype))
+
+    def type_line(s):
+        """A line that is only a return type, at the start of the line."""
+        return (s.strip() and not s[0].isspace() and re.match(r"^[\w\s\*]+$", s)
+                and s.split()[0] not in NOT_TYPES)
+
+    def function(m, ln, start, off=0):
+        """A function definition or prototype whose name RE_FUNC matched at
+        column `off` of line `ln`; its return type starts on line `start`."""
+        i = lines[ln].index("(", off + m.end(2))
+        p = collect_parens(lines, ln, i)
+        if p:
+            nc = next_char(lines, p[0], p[1])
+            if nc in "{;" or nc.isalpha():
+                sig = squash(span_text(lines, start, 0, *p))
+                kind = "function" if nc != ";" else "prototype"
+                add(m.group(2), kind, sig, ln, start)
+
+    def variables(ln, m, pos):
+        """The variables of the declaration RE_GLOBAL matched at column `pos`
+        of line `ln`, and of the declarations that follow it on the line:
+        `int a, *b = NULL; double c;`. Initialisers are skipped."""
+        line, text = lines[ln], orig[ln]
+        while m and m.group(1).split()[0] not in NOT_TYPES:
+            base = squash(text[pos:pos + m.end(1)])
+            a = pos + m.end(1)
+            depth, b = 0, a
+            while b < len(line) and not (line[b] == ";" and depth == 0):
+                depth += line[b] in "([{"
+                depth -= line[b] in ")]}"
+                b += 1
+            for item in split_top(line[a:b]):
+                d = re.match(r"\s*(\**)\s*(" + ID + r")", item)
+                if d:
+                    sig = squash(base + " " + text[a:a + len(item)].strip(), 120)
+                    add(d.group(2), "variable", sig.split("{")[0].rstrip(" ="), ln,
+                        ftype=base + d.group(1), col=a + d.start(2))
+                a += len(item) + 1
+            pos = b + 1
+            while pos < len(line) and line[pos].isspace():
+                pos += 1
+            m = RE_GLOBAL.match(line[pos:])
 
     typedef_start = None
     title = ""
@@ -556,6 +599,12 @@ def scan(text, path):
                 add(m.group(1), "define", squash(sig, 120), ln)
             continue
         if line[0].isspace():
+            # `int\n  name (...)`: the name indented under its return type
+            body = line.lstrip()
+            m = RE_FUNC.match(body)
+            if (m and not m.group(1) and m.group(2) not in NOT_TYPES
+                    and ln > 0 and type_line(lines[ln - 1])):
+                function(m, ln, ln - 1, len(line) - len(body))
             continue
 
         m = RE_EVENT.match(line)
@@ -599,21 +648,10 @@ def scan(text, path):
             words = m.group(1).split()
             start = ln
             ok = bool(words) and words[0] not in NOT_TYPES
-            if not words and ln > 0:
-                prev = lines[ln - 1]
-                if (prev.strip() and not prev[0].isspace() and
-                        re.match(r"^[\w\s\*]+$", prev) and
-                        prev.split()[0] not in NOT_TYPES):
-                    ok, start = True, ln - 1
+            if not words and ln > 0 and type_line(lines[ln - 1]):
+                ok, start = True, ln - 1
             if ok:
-                i = line.index("(", m.end(2))
-                p = collect_parens(lines, ln, i)
-                if p:
-                    nc = next_char(lines, p[0], p[1])
-                    if nc in "{;" or nc.isalpha():
-                        sig = squash(span_text(lines, start, 0, *p))
-                        kind = "function" if nc != ";" else "prototype"
-                        add(m.group(2), kind, sig, ln, start)
+                function(m, ln, start)
                 continue
 
         m = RE_FIELD.match(line)
@@ -637,10 +675,7 @@ def scan(text, path):
                 add(mm.group(2), "field", sig, ln, ftype=t)
             continue
 
-        m = RE_GLOBAL.match(line)
-        if m and m.group(1).split()[0] not in NOT_TYPES:
-            sig = squash(orig[ln].split(";")[0].split("{")[0], 120).rstrip(" =")
-            add(m.group(3), "variable", sig, ln, ftype=m.group(1) + m.group(2).strip())
+        variables(ln, RE_GLOBAL.match(line), 0)
 
     # drop prototypes when a definition exists in the same file
     defined = {s.name for s in syms if s.kind == "function"}

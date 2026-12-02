@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+- Completion, hover and go to definition know every variable of a declaration (`unsigned int NGS, NSS;`) and of each declaration on a line (`double TS0 = 300.; double TG0 = 300.;`), not only the first; each gets its own signature.
+- Functions whose name is indented under the return type (`int\n  name (...);`, as in OpenSMOKE's headers) are found.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added
