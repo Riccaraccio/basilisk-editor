@@ -27,6 +27,7 @@ project file `.basilisk-lsp.json`, looked up from the file's directory
 upwards. See README.md.
 """
 
+import bisect
 import json
 import os
 import re
@@ -503,10 +504,112 @@ class Symbol:
 
 
 class FileInfo:
-    def __init__(self, symbols, includes, title):
+    def __init__(self, symbols, includes, title, structs=None, aliases=None):
         self.symbols = symbols    # list of Symbol
         self.includes = includes  # list of (delim, name, line)
         self.title = title
+        self.structs = structs or {}  # type name -> list of member Symbols
+        self.aliases = aliases or {}  # typedef name -> type name
+
+
+RE_STRUCT_HEAD = re.compile(r"^(typedef\s+)?(?:struct|union)\b\s*(" + ID + r")?\s*\{", re.M)
+RE_ALIAS = re.compile(r"^typedef\s+(?:(?:const|struct|union)\s+)*(" + ID + r")[\s\*]+("
+                      + ID + r")\s*;", re.M)
+DECL_HEAD = (r"\s*((?:(?:const|static|extern|unsigned|signed|long|short|struct|union|enum"
+             r"|volatile|register|face|vertex|symmetric)\s+|\(const\)\s*)*(" + ID + r"))")
+
+
+def type_name(t):
+    """The bare type of a declared type: `const struct foo *` -> foo,
+    `face vector` -> vector."""
+    words = re.sub(r"\(const\)|[\*\[\]]", " ", t or "").split()
+    words = [w for w in words if w not in ("const", "static", "extern", "volatile", "register",
+                                           "struct", "union", "face", "vertex", "symmetric")]
+    return words[-1] if words else ""
+
+
+RE_ACCESS = re.compile(r"(?<!\w)(" + ID + r")((?:\s*(?:\[[^\]]*\])*\s*(?:\.|->)\s*" + ID
+                       + r")*)\s*(?:\[[^\]]*\])*\s*(?:\.|->)\s*$")
+
+
+def access_chain(m):
+    """["opt", "a"] for the RE_ACCESS match of `opt.a.` or `opt->a[i].`"""
+    return [m.group(1)] + re.findall(ID, re.sub(r"\[[^\]]*\]", "", m.group(2)))
+
+
+def struct_members(infos, tname):
+    """Members of the struct `tname` (through typedefs) in a list of
+    FileInfo; None if none of them defines it."""
+    for _ in range(8):
+        for inf in infos:
+            if tname in inf.structs:
+                return inf.structs[tname]
+        tname = next((inf.aliases[tname] for inf in infos if tname in inf.aliases), None)
+        if not tname:
+            break
+    return None
+
+
+def find_close(code, i):
+    """Index of the bracket closing the one at `i`, or len(code)."""
+    depth = 0
+    for k in range(i, len(code)):
+        if code[k] in "([{":
+            depth += 1
+        elif code[k] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return len(code)
+
+
+def split_offsets(s, sep):
+    """split_top, with the offset of each part in `s`."""
+    out, a = [], 0
+    for part in split_top(s, sep):
+        out.append((part, a))
+        a += len(part) + 1
+    return out
+
+
+ATTRIBUTES = "attribute"   # key of the members of Basilisk's `attribute { }` blocks
+RE_ATTRIBUTE_HEAD = re.compile(r"^attribute\s*\{", re.M)
+
+
+def scan_structs(code, add_member):
+    """Members of the structs and unions defined at the start of a line, and
+    of Basilisk's `attribute { }` blocks (under the name ATTRIBUTES). Calls
+    add_member(type names, name, type, dimensions, offset in code)."""
+    blocks = []
+    for m in RE_STRUCT_HEAD.finditer(code):
+        i = m.end() - 1
+        j = find_close(code, i)
+        k = j + 1
+        while k < len(code) and code[k] != ";":
+            k += 1
+        names = [m.group(2)] if m.group(2) else []
+        if m.group(1):
+            names += [d.group(1) for d in (re.match(r"[\s\*]*(" + ID + r")", part)
+                                           for part in split_top(code[j + 1:k])) if d]
+        blocks.append((names, i, j))
+    for m in RE_ATTRIBUTE_HEAD.finditer(code):
+        blocks.append(([ATTRIBUTES], m.end() - 1, find_close(code, m.end() - 1)))
+    for names, i, j in blocks:
+        if not names:
+            continue
+        body = re.sub(r"(?m)^[ \t]*#.*$", lambda x: " " * len(x.group()), code[i + 1:j])
+        for stmt, a in split_offsets(body, ";"):
+            if "{" in stmt:     # nested struct: its members aren't followed
+                continue
+            h = re.match(DECL_HEAD, stmt)
+            if not h or h.group(2) in NOT_TYPES:
+                continue
+            base = re.sub(r"\s+", " ", h.group(1)).strip()
+            for item, b in split_offsets(stmt[h.end():], ","):
+                d = re.match(r"\s*(\**)\s*(?:\(\s*\*\s*)?(" + ID + r")\s*(\[[^\]]*\])?", item)
+                if d:
+                    add_member(names, d.group(2), base + (" " + d.group(1) if d.group(1) else ""),
+                               d.group(3) or "", i + 1 + a + h.end() + b + d.start(2))
 
 
 def scan(text, path):
@@ -690,7 +793,25 @@ def scan(text, path):
             continue
         seen.add(key)
         out.append(s)
-    return FileInfo(out, includes, title)
+
+    starts = [0]
+    for ln_text in lines[:-1]:
+        starts.append(starts[-1] + len(ln_text) + 1)
+    structs = {}
+
+    def add_member(names, name, ftype, dims, off):
+        ln = bisect.bisect_right(starts, off) - 1
+        s = Symbol(name, "member", ftype + " " + name + dims, doc_for(ln, ln),
+                   path, ln, off - starts[ln], ftype)
+        for n in names:
+            lst = structs.setdefault(n, [])
+            if all(x.name != name for x in lst):
+                lst.append(s)
+
+    scan_structs(code, add_member)
+    aliases = {m.group(2): m.group(1) for m in RE_ALIAS.finditer(code)
+               if m.group(1) != m.group(2)}
+    return FileInfo(out, includes, title, structs, aliases)
 
 
 # ---------------------------------------------------------------------------
@@ -1415,7 +1536,7 @@ class Server:
             "capabilities": {
                 "textDocumentSync": {"openClose": True, "change": 1,
                                      "save": {"includeText": False}},
-                "completionProvider": {"triggerCharacters": ['"', "/", ".", "<"],
+                "completionProvider": {"triggerCharacters": ['"', "/", ".", "<", ">"],
                                        "resolveProvider": True},
                 "hoverProvider": True,
                 "definitionProvider": True,
@@ -1528,6 +1649,98 @@ class Server:
         doc["_ctx"] = ((doc.get("version"), cfg["key"]), ctx, [(f, _mtime(f)) for f in files])
         return ctx
 
+    def members(self, uri, tname):
+        """Members of the struct or union `tname` (through typedefs), from
+        the document and the headers it includes; None if it isn't one.
+        A scalar's members are `i`, then its attributes: those of
+        common.h's _Attributes and of every `attribute { }` block included."""
+        fi, files, _ = self.context(uri)
+        infos = [fi] + [x for x in (self.index.info(f) for f in files) if x]
+        if tname != "scalar":
+            return struct_members(infos, tname)
+        out, seen = [], set()
+        for lst in (struct_members(infos, "scalar"), struct_members(infos, "_Attributes"),
+                    *(inf.structs.get(ATTRIBUTES, ()) for inf in infos)):
+            for s in lst or ():
+                if s.name not in seen:
+                    seen.add(s.name)
+                    out.append(s)
+        return out or None
+
+    def type_of(self, uri, name, code):
+        """Declared type of `name` as seen at the end of `code` (the
+        document up to the cursor): a local variable or parameter of the
+        enclosing function, else a global. "" if unknown."""
+        depth, start = 0, 0
+        for k, ch in enumerate(code):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(depth - 1, 0)
+                if depth == 0:
+                    start = k + 1
+            elif ch == ";" and depth == 0:
+                start = k + 1
+        if depth:
+            stmts = re.split(r"[;{}]", code[start:])
+            for st in reversed(stmts):
+                parts = [st]
+                if "(" in st:
+                    i = st.index("(")
+                    parts += split_top(st[i + 1:find_close(st, i)])
+                for part in parts:
+                    h = re.match(DECL_HEAD + r"([\s\*]+)", part)
+                    if not h or h.group(2) in NOT_TYPES:
+                        continue
+                    first = True
+                    for item in split_top(part[h.end(2):]):
+                        d = re.match((r"[\s\*]+" if first else r"\s*\**\s*") + "(" + ID + r")(?!\s*\()",
+                                     item)
+                        first = False
+                        if d and d.group(1) == name:
+                            return h.group(1)
+        syms = self.context(uri)[2].get(name, [])
+        return syms[0].ftype or "" if syms and syms[0].kind in ("variable", "field") else ""
+
+    def member_type(self, uri, chain, code):
+        """Bare type of an access chain such as ["T", "x"] (`T.x`), or
+        None if it can't be followed."""
+        t = type_name(self.type_of(uri, chain[0], code))
+        if not t:
+            return None
+        for name in chain[1:]:
+            mem = self.members(uri, t)
+            if mem is None:   # Basilisk's headers not found: components by name
+                t = {"tensor": "vector", "vector": "scalar", "coord": "double"}.get(t)
+                if not t or name not in "xyz":
+                    return None
+                continue
+            s = next((s for s in mem if s.name == name), None)
+            if not s:
+                return None
+            t = type_name(s.ftype)
+        return t
+
+    def member_at(self, uri, pos):
+        """The members named by the word at `pos` when it follows `.` or
+        `->`, e.g. `nsteps` in `opt.nsteps`; None when it doesn't."""
+        word, line, i = self.word_at(uri, pos)
+        if not word:
+            return None
+        a = i
+        while a > 0 and (line[a - 1].isalnum() or line[a - 1] == "_"):
+            a -= 1
+        m = RE_ACCESS.search(line[:a])
+        if not m:
+            return None
+        text = self.docs[uri]["text"]
+        off = sum(len(x) + 1 for x in text.split("\n")[:pos["line"]]) + a
+        t = self.member_type(uri, access_chain(m), blank_comments(text[:off])[0])
+        mem = self.members(uri, t) if t else None
+        if mem is None:     # type unknown: fall back to the name alone
+            return None
+        return [s for s in mem if s.name == word]
+
     def word_at(self, uri, pos):
         text = (self.docs.get(uri) or {}).get("text", "")
         lines = text.split("\n")
@@ -1562,9 +1775,9 @@ class Server:
                 return os.path.relpath(path, d)
         return path
 
-    def markdown(self, name, syms, uri):
+    def markdown(self, name, syms, uri, builtin=True):
         parts = []
-        b = BUILTINS.get(name)
+        b = BUILTINS.get(name) if builtin else None
         if b and (not syms or b[0] in ("keyword", "type")):
             parts.append("```c\n" + b[1] + "\n```\n" + b[2])
         elif syms:
@@ -1606,6 +1819,11 @@ class Server:
         word, _, _ = self.word_at(uri, pos)
         if not word:
             return None
+        mem = self.member_at(uri, pos)
+        if mem is not None:
+            if not mem:
+                return None
+            return {"contents": {"kind": "markdown", "value": self.markdown(word, mem, uri, False)}}
         _, _, table = self.context(uri)
         syms = table.get(word, [])
         if not syms and word not in BUILTINS:
@@ -1621,9 +1839,10 @@ class Server:
         word, _, _ = self.word_at(uri, pos)
         if not word:
             return None
+        mem = self.member_at(uri, pos)
         _, _, table = self.context(uri)
         out = []
-        for s in table.get(word, [])[:30]:
+        for s in (table.get(word, []) if mem is None else mem)[:30]:
             u = uri if s.path == uri_to_path(uri) else path_to_uri(s.path)
             out.append({"uri": u, "range": self.sym_range(s, uri)})
         return out or None
@@ -1646,6 +1865,8 @@ class Server:
         i = u16_to_idx(line, pos["character"])
         before = line[:i]
         self.resolve_store = {}
+        if (p.get("context") or {}).get("triggerCharacter") == ">" and not before.endswith("->"):
+            return {"isIncomplete": False, "items": []}
 
         # #include "...
         m = re.match(r'^\s*#\s*include\s*"([^"]*)$', before)
@@ -1667,15 +1888,26 @@ class Server:
 
         fi, files, table = self.context(uri)
 
-        # member access: u.x, T.x.y, p.x ...
-        m = re.search(r"(" + ID + r")\s*(\.\s*[xyz]\s*)*\.\s*(\w*)$", before)
-        if m and not re.search(r"\d\.\w*$", before):
-            base = m.group(1)
-            syms = table.get(base, [])
-            ftype = syms[0].ftype or syms[0].sig if syms else ""
-            if not syms or re.search(r"vector|tensor|coord", ftype or ""):
+        # member access: opt.n, p->n, u.x, T.x.y ...
+        stem = re.sub(r"\w*$", "", before)
+        m = RE_ACCESS.search(stem)
+        if m:
+            chain = access_chain(m)
+            off = sum(len(x) + 1 for x in lines[:pos["line"]]) + len(stem)
+            t = self.member_type(uri, chain, blank_comments(text[:off])[0])
+            mem = self.members(uri, t) if t else None
+            if mem:
+                items = []
+                for s in mem:
+                    k = str(len(self.resolve_store))
+                    self.resolve_store[k] = ("member", s)
+                    items.append({"label": s.name, "kind": CIK["field"], "detail": s.sig,
+                                  "data": {"k": k}})
+                return {"isIncomplete": False, "items": items}
+            if t is None or t in ("vector", "tensor", "coord"):
+                # unknown name, or Basilisk's headers not found
                 return {"isIncomplete": False, "items": [
-                    {"label": c, "kind": CIK["field"], "detail": base + "." + c}
+                    {"label": c, "kind": CIK["field"], "detail": ".".join(chain) + "." + c}
                     for c in ("x", "y", "z")]}
             return {"isIncomplete": False, "items": []}
 
@@ -1732,6 +1964,10 @@ class Server:
             t = fi.title if fi else ""
             item["documentation"] = {"kind": "markdown",
                                      "value": (f"**{t}**\n\n" if t else "") + entry[1]}
+            return item
+        if entry[0] == "member":
+            if entry[1].doc:
+                item["documentation"] = {"kind": "markdown", "value": entry[1].doc}
             return item
         _, name, uri = entry
         syms = self.context(uri)[2].get(name, []) if uri in self.docs else []

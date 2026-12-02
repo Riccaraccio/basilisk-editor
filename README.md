@@ -8,7 +8,7 @@ Editor support for [Basilisk C](http://basilisk.fr) in **vim**, **neovim**, **Em
 |---|---|---|---|---|---|
 | Highlighting (foreach, events, fields, `/** markdown */` docs) | ✓ | ✓ | ✓ (no markdown in comments) | ✓ | ✓ |
 | qcc errors | ✓ | ✓ | ✓ (eglot/flymake) | with an LSP plugin; `:make` otherwise | `^T ^Y` |
-| Completion, hover docs, go to definition, outline | ✓ | ✓ | ✓ (eglot or lsp-mode) | with an LSP plugin | – |
+| Completion (including struct members and scalar attributes after `.` and `->`), hover docs, go to definition, outline | ✓ | ✓ | ✓ (eglot or lsp-mode) | with an LSP plugin | – |
 
 **Requirements:** Python ≥ 3.8 and a working Basilisk install (`qcc`). Nothing else: the language server uses only Python's standard library, and it ships inside the plugin and the extension.
 
